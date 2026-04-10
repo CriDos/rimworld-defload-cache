@@ -5,8 +5,11 @@ using System.Xml;
 namespace FluxxField.DefLoadCache
 {
     /// <summary>
-    /// XmlDocument &lt;-&gt; gzipped UTF-8 byte stream. No mod-attribution
-    /// processing — that lives in ModAttributionTagger.
+    /// XmlDocument &lt;-&gt; gzipped binary-XML byte stream. Binary XML keeps the
+    /// same infoset semantics as text XML but avoids the expensive UTF-8 text
+    /// parse on cache-hit launches.
+    ///
+    /// No mod-attribution processing — that lives in ModAttributionTagger.
     /// </summary>
     internal static class CacheFormat
     {
@@ -15,28 +18,20 @@ namespace FluxxField.DefLoadCache
             using (var ms = new MemoryStream())
             {
                 using (var gz = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
-                using (var writer = XmlWriter.Create(gz, new XmlWriterSettings
-                {
-                    Encoding = System.Text.Encoding.UTF8,
-                    Indent = false,
-                    OmitXmlDeclaration = false,
-                }))
+                using (var writer = XmlDictionaryWriter.CreateBinaryWriter(gz))
                 {
                     doc.Save(writer);
+                    writer.Flush();
                 }
                 return ms.ToArray();
             }
         }
 
-        public static XmlDocument Deserialize(byte[] bytes)
+        public static void LoadInto(XmlDocument doc, Stream stream)
         {
-            using (var ms = new MemoryStream(bytes))
-            using (var gz = new GZipStream(ms, CompressionMode.Decompress))
-            using (var reader = XmlReader.Create(gz))
+            using (var reader = XmlDictionaryReader.CreateBinaryReader(stream, XmlDictionaryReaderQuotas.Max))
             {
-                var doc = new XmlDocument();
                 doc.Load(reader);
-                return doc;
             }
         }
     }

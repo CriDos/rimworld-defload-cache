@@ -7,11 +7,14 @@ namespace FluxxField.DefLoadCache
 {
     /// <summary>
     /// Disk I/O for cache files. Atomic writes via temp + rename (File.Replace
-    /// when destination exists, File.Move otherwise). Pruning keeps the 3
-    /// most-recent .xml.gz files.
+    /// when destination exists, File.Move otherwise). Pruning keeps the most
+    /// recent cache files for the current binary-XML format.
     /// </summary>
     internal static class CacheStorage
     {
+        public const string CacheFileExtension = ".bxml.gz";
+        public const string CacheFileSearchPattern = "*" + CacheFileExtension;
+
         private static int MaxCachedFilesToKeep =>
             DefLoadCacheMod.Settings?.maxCachedProfiles ?? 10;
 
@@ -27,7 +30,7 @@ namespace FluxxField.DefLoadCache
 
         public static string PathForFingerprint(string fingerprint)
         {
-            return Path.Combine(CacheRoot, fingerprint + ".xml.gz");
+            return Path.Combine(CacheRoot, fingerprint + CacheFileExtension);
         }
 
         public static string MetaPathForFingerprint(string fingerprint)
@@ -139,8 +142,9 @@ namespace FluxxField.DefLoadCache
                     try { File.Delete(orphan); } catch { }
                 }
 
-                // Keep the most-recent N .xml.gz files; delete the rest and their meta sidecars
-                var files = Directory.GetFiles(CacheRoot, "*.xml.gz")
+                // Keep the most-recent N current-format cache files; delete the rest
+                // and their metadata sidecars.
+                var files = Directory.GetFiles(CacheRoot, CacheFileSearchPattern)
                     .Select(p => new FileInfo(p))
                     .OrderByDescending(fi => fi.LastWriteTimeUtc)
                     .ToList();
@@ -151,12 +155,12 @@ namespace FluxxField.DefLoadCache
                     {
                         File.Delete(fi.FullName);
                         // Derive the meta sidecar path from the fingerprint (the
-                        // filename stem before .xml.gz). Path.ChangeExtension only
+                        // filename stem before the cache extension). Path.ChangeExtension only
                         // strips ONE extension, which would leave ".xml.meta.json".
                         string name = Path.GetFileName(fi.FullName);
-                        if (name.EndsWith(".xml.gz"))
+                        if (name.EndsWith(CacheFileExtension))
                         {
-                            string fingerprint = name.Substring(0, name.Length - ".xml.gz".Length);
+                            string fingerprint = name.Substring(0, name.Length - CacheFileExtension.Length);
                             string metaPath = MetaPathForFingerprint(fingerprint);
                             if (File.Exists(metaPath)) File.Delete(metaPath);
                         }

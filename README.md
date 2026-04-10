@@ -141,9 +141,9 @@ DefLoadCache currently saves ~6 minutes on a 576-mod list by caching mod XML loa
 
 ### Near-term improvements
 - ~~**Per-file metadata fingerprinting**~~ — **Done!** The fingerprint now tracks each relevant XML/DLL file individually instead of using coarse per-folder summaries.
-- **Binary cache format** — replace gzipped XML with a compact binary format (MessagePack or similar) for faster deserialization. Current cache-hit deserialization is ~2.3 seconds; a binary format could cut this significantly.
+- ~~**Binary cache format**~~ — **Done!** The cache now stores gzipped binary XML instead of gzipped UTF-8 text XML, cutting cache-hit deserialization overhead without changing downstream `XmlDocument` semantics.
 - **Parallel fingerprint hashing** — fingerprint computation is already parallelized across mods, but individual About.xml reads could be further optimized or eliminated.
-- **`ErrorCheckPatches` skip on cache hit** — the 7.6 second gap between LoadModXML skip and ApplyPatches entry includes patch config validation that's unnecessary on cached launches.
+- ~~**`ErrorCheckPatches` skip on cache hit**~~ — **Done!** Planned cache-hit launches now skip patch config validation before `ApplyPatches`, removing another unnecessary pre-patch stage.
 
 ### Potential future features
 - **Deferred texture loading** — load textures in background threads while the user is at the main menu instead of blocking startup. Textures not needed until gameplay could be loaded on-demand, saving ~2-3 minutes of startup time.

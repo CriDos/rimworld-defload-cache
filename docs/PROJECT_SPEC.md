@@ -92,6 +92,7 @@ The mod works by injecting IL into `Verse.LoadedModManager` methods at compile/p
 
 Injected targets:
 - `LoadModXML`
+- `ErrorCheckPatches`
 - `ApplyPatches`
 - `ClearCachedPatches`
 
@@ -133,7 +134,7 @@ Entry point:
 
 Responsibilities:
 - check if a cache exists for the already computed fingerprint
-- on hit, stream the cached gzipped XML into the live `XmlDocument`
+- on hit, stream the cached gzipped binary XML into the live `XmlDocument`
 - rebuild `assetlookup`
 - skip the original `ApplyPatches` body
 
@@ -185,14 +186,14 @@ Flow:
 ## Cache Format
 
 File layout per fingerprint:
-- `<fingerprint>.xml.gz`
+- `<fingerprint>.bxml.gz`
 - `<fingerprint>.meta.json`
 
 Storage root:
 - `<RimWorld user data>/DefLoadCache`
 
 Serialization:
-- XML document saved as UTF-8
+- XML document saved as binary XML
 - wrapped in `GZipStream`
 
 Write semantics:
@@ -348,7 +349,7 @@ Most relevant current risks:
 ## Versioning Notes
 
 Current cache versioning lever:
-- `ModlistFingerprint.CacheFormatVersion = 3`
+- `ModlistFingerprint.CacheFormatVersion = 4`
 
 Any incompatible change to:
 - cache serialization format

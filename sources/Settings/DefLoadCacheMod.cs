@@ -80,7 +80,7 @@ namespace FluxxField.DefLoadCache
             string cacheRoot = CacheStorage.CacheRoot;
             if (Directory.Exists(cacheRoot))
             {
-                var files = Directory.GetFiles(cacheRoot, "*.xml.gz");
+                var files = Directory.GetFiles(cacheRoot, CacheStorage.CacheFileSearchPattern);
                 long totalBytes = 0;
                 foreach (var f in files)
                 {

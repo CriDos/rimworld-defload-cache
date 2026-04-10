@@ -25,6 +25,7 @@ namespace FluxxField.DefLoadCache
     public static class CacheHook
     {
         private static string? _currentFingerprint;
+        private static bool _cacheExpectedForCurrentLoad;
         internal static bool CacheHitOccurred;
         internal static bool LastRunWasMiss;
 
@@ -50,6 +51,7 @@ namespace FluxxField.DefLoadCache
         {
             try
             {
+                ResetForNewLoad();
                 _pipelineSw.Restart();
 
                 var settings = DefLoadCacheMod.Settings;
@@ -67,7 +69,8 @@ namespace FluxxField.DefLoadCache
 
                 Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] fingerprint = {_currentFingerprint} (computed in {sw.ElapsedMilliseconds}ms)");
 
-                if (CacheStorage.Exists(_currentFingerprint))
+                _cacheExpectedForCurrentLoad = CacheStorage.Exists(_currentFingerprint);
+                if (_cacheExpectedForCurrentLoad)
                 {
                     Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] [{DateTime.Now:HH:mm:ss.fff}] Stage G cache EXISTS — skipping LoadModXML file I/O");
                     return true;
@@ -111,11 +114,62 @@ namespace FluxxField.DefLoadCache
                 sw.Stop();
 
                 Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] fingerprint = {_currentFingerprint} (computed in {sw.ElapsedMilliseconds}ms)");
+                _cacheExpectedForCurrentLoad = CacheStorage.Exists(_currentFingerprint);
             }
             catch (Exception ex)
             {
                 Log.Error("HookFired threw — falling back to no-op", ex);
                 _currentFingerprint = null;
+                _cacheExpectedForCurrentLoad = false;
+            }
+        }
+
+        /// <summary>
+        /// Called by injected IL at the top of ErrorCheckPatches. On cache-hit
+        /// runs where Stage D will replace ApplyPatches entirely, patch config
+        /// validation is wasted work and can take several seconds on large mod
+        /// lists. Returns true to skip the method body.
+        /// </summary>
+        public static bool ShouldSkipErrorCheckPatches()
+        {
+            try
+            {
+                var settings = DefLoadCacheMod.Settings;
+                if (settings != null && (!settings.cacheEnabled || !settings.skipPatchApplication))
+                {
+                    return false;
+                }
+
+                if (_currentFingerprint == null)
+                {
+                    var sw = Stopwatch.StartNew();
+                    _currentFingerprint = ModlistFingerprint.Compute();
+                    sw.Stop();
+                    Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] fingerprint = {_currentFingerprint} (computed in {sw.ElapsedMilliseconds}ms for ErrorCheckPatches)");
+                }
+
+                if (_currentFingerprint == null)
+                {
+                    return false;
+                }
+
+                if (!_cacheExpectedForCurrentLoad)
+                {
+                    _cacheExpectedForCurrentLoad = CacheStorage.Exists(_currentFingerprint);
+                }
+
+                if (_cacheExpectedForCurrentLoad)
+                {
+                    Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] [{DateTime.Now:HH:mm:ss.fff}] ErrorCheckPatches skipped — cache hit makes patch validation unnecessary");
+                    return true;
+                }
+
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("ShouldSkipErrorCheckPatches threw — falling back to normal ErrorCheckPatches", ex);
+                return false;
             }
         }
 
@@ -158,6 +212,7 @@ namespace FluxxField.DefLoadCache
 
                 if (!CacheStorage.Exists(_currentFingerprint))
                 {
+                    _cacheExpectedForCurrentLoad = false;
                     Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] cache MISS — running normal ApplyPatches");
                     return false;
                 }
@@ -214,10 +269,11 @@ namespace FluxxField.DefLoadCache
                     if (stream == null)
                     {
                         Log.Warning("TryLoadCached: cache file vanished between Exists and OpenReadStream");
+                        _cacheExpectedForCurrentLoad = false;
                         return false;
                     }
                     docMutated = true;
-                    xmlDoc.Load(stream);
+                    CacheFormat.LoadInto(xmlDoc, stream);
                 }
 
                 assetlookup.Clear();
@@ -227,6 +283,7 @@ namespace FluxxField.DefLoadCache
                 Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] cache HIT — deserialized + populated in {sw.ElapsedMilliseconds}ms, {rebuilt} assetlookup entries rebuilt. Skipping original ApplyPatches body.");
 
                 CacheHitOccurred = true;
+                _cacheExpectedForCurrentLoad = false;
                 return true;
             }
             catch (Exception ex) when (!(ex is OutOfMemoryException))
@@ -312,6 +369,7 @@ namespace FluxxField.DefLoadCache
                 CacheStorage.Write(_currentFingerprint, bytes, metaJson);
                 sw.Stop();
                 LastRunWasMiss = true;
+                _cacheExpectedForCurrentLoad = false;
                 Log.Message($"[T+{_pipelineSw.ElapsedMilliseconds}ms] [{DateTime.Now:HH:mm:ss.fff}] SaveToCache: stamped + serialized + wrote in {sw.ElapsedMilliseconds}ms ({bytes.Length / 1024} KB)");
                 _pipelineSw.Stop();
             }
@@ -350,6 +408,14 @@ namespace FluxxField.DefLoadCache
                 Log.Error($"CreateSyntheticAsset failed for {mod.PackageId}", ex);
                 return null;
             }
+        }
+
+        private static void ResetForNewLoad()
+        {
+            _currentFingerprint = null;
+            _cacheExpectedForCurrentLoad = false;
+            CacheHitOccurred = false;
+            LastRunWasMiss = false;
         }
     }
 }
