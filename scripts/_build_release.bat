@@ -4,7 +4,7 @@ setlocal
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..") do set "REPO_ROOT=%%~fI"
 set "PROJECT_FILE=%REPO_ROOT%\DefLoadCache.csproj"
-set "BUILD_DIR=%REPO_ROOT%\Build"
+set "BUILD_DIR=%REPO_ROOT%\artifacts\DefLoadCache"
 
 if not exist "%PROJECT_FILE%" (
     echo Project file not found: "%PROJECT_FILE%"

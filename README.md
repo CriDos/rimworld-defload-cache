@@ -124,9 +124,9 @@ copy DefLoadCache.local.props.example DefLoadCache.local.props
 dotnet build DefLoadCache.csproj -c Release
 
 # Or use the helper script on Windows
-Scripts\_build-release.bat
+scripts\\_build_release.bat
 
-# Output: Build/
+# Output: artifacts/DefLoadCache/
 #   About/
 #   Assemblies/DefLoadCache.dll
 ```

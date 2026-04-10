@@ -1,5 +1,5 @@
 # Build output
-Build/
+artifacts/
 bin/
 obj/
 Assemblies/*.dll
