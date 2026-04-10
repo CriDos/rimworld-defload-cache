@@ -1,0 +1,226 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using RimWorld;
+using Verse;
+
+namespace FluxxField.DefLoadCache
+{
+    /// <summary>
+    /// Computes a stable SHA256 hash of the active modlist's structural state.
+    /// Inputs: RimWorld version + per-mod package/version + per-file metadata for
+    /// every load-relevant file (relative path, byte length, mtime) + cache
+    /// format version. Ordered by mod load order and file relative path.
+    ///
+    /// Per-mod stats are collected in parallel via Parallel.ForEach for speed on
+    /// large modlists (500+). The final hash is computed sequentially in load
+    /// order to ensure determinism.
+    /// </summary>
+    internal static class ModlistFingerprint
+    {
+        /// <summary>
+        /// Bump this when the cache format changes. All caches with a different
+        /// version are invalidated.
+        /// </summary>
+        public const int CacheFormatVersion = 3;
+
+        internal static string Compute()
+        {
+            var mods = LoadedModManager.RunningModsListForReading;
+            if (mods == null)
+            {
+                using (var shaNull = SHA256.Create())
+                {
+                    AppendHashText(shaNull, "rimworld=" + VersionControl.CurrentVersionString + '\n');
+                    AppendHashText(shaNull, "cacheformat=" + CacheFormatVersion + '\n');
+                    AppendHashText(shaNull, "modcount=<null>\n");
+                    return FinalizeHashToHex(shaNull);
+                }
+            }
+
+            // Collect per-mod fingerprint fragments in parallel. Each mod's
+            // fragment is a self-contained string built independently so there
+            // are no shared-state races. Results are indexed by load order
+            // position so they can be fed into the final hash deterministically.
+            var fragments = new string[mods.Count];
+
+            Parallel.For(0, mods.Count, i =>
+            {
+                fragments[i] = BuildModFingerprintFragment(mods[i]);
+            });
+
+            using (var sha = SHA256.Create())
+            {
+                AppendHashText(sha, "rimworld=" + VersionControl.CurrentVersionString + '\n');
+                AppendHashText(sha, "cacheformat=" + CacheFormatVersion + '\n');
+                AppendHashText(sha, "modcount=" + mods.Count + '\n');
+
+                foreach (var fragment in fragments)
+                {
+                    AppendHashText(sha, fragment);
+                }
+
+                return FinalizeHashToHex(sha);
+            }
+        }
+
+        private static string BuildModFingerprintFragment(ModContentPack mod)
+        {
+            var sb = new StringBuilder();
+
+            sb.Append("mod=").Append(mod.PackageId ?? "<no-id>").Append('\n');
+            sb.Append("modversion=").Append(GetModVersion(mod)).Append('\n');
+
+            // Walk the actual load folders (e.g. "1.6/", "Common/") instead
+            // of hardcoded root-level Defs/Patches. foldersToLoadDescendingOrder
+            // is populated from LoadFolders.xml and reflects what RimWorld
+            // actually loads.
+            var loadFolders = mod.foldersToLoadDescendingOrder;
+            if (loadFolders != null)
+            {
+                foreach (var folder in loadFolders)
+                {
+                    string folderLabel = RelativeLabel(mod.RootDir, folder);
+                    AppendFolderStats(sb, folderLabel + "/defs", Path.Combine(folder, "Defs"), "*.xml");
+                    AppendFolderStats(sb, folderLabel + "/patches", Path.Combine(folder, "Patches"), "*.xml");
+                }
+            }
+
+            // Assemblies — DLL changes can introduce new PatchOperation
+            // subclasses or runtime-generated defs. Walk root Assemblies/
+            // since that's where RimWorld loads them from regardless of
+            // LoadFolders.xml.
+            AppendFolderStats(sb, "assemblies", Path.Combine(mod.RootDir, "Assemblies"), "*.dll");
+
+            return sb.ToString();
+        }
+
+        private static string GetModVersion(ModContentPack mod)
+        {
+            try
+            {
+                string aboutPath = Path.Combine(mod.RootDir, "About", "About.xml");
+                if (!File.Exists(aboutPath)) return "<no-about>";
+
+                // Forward-only XmlReader: reads until it finds <modVersion>,
+                // then stops. ~10x faster than XmlDocument.Load + XPath on
+                // 576 mods because it never builds a DOM.
+                using (var reader = System.Xml.XmlReader.Create(aboutPath))
+                {
+                    while (reader.Read())
+                    {
+                        if (reader.NodeType == System.Xml.XmlNodeType.Element
+                            && reader.LocalName == "modVersion")
+                        {
+                            return reader.ReadElementContentAsString().Trim();
+                        }
+                    }
+                }
+                return "<no-version>";
+            }
+            catch
+            {
+                return "<error>";
+            }
+        }
+
+        /// <summary>
+        /// Produces a human-readable label for a load folder relative to the mod
+        /// root (e.g. "1.6" or "Common"). Falls back to the full path if the
+        /// folder isn't under the root.
+        /// </summary>
+        private static string RelativeLabel(string rootDir, string folder)
+        {
+            try
+            {
+                if (folder.StartsWith(rootDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    string rel = folder.Substring(rootDir.Length)
+                        .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    return string.IsNullOrEmpty(rel) ? "root" : rel;
+                }
+            }
+            catch { }
+            return folder;
+        }
+
+        private static void AppendFolderStats(StringBuilder sb, string label, string folderPath, string searchPattern)
+        {
+            if (!Directory.Exists(folderPath))
+            {
+                sb.Append(label).Append("=<none>").Append('\n');
+                return;
+            }
+
+            var files = EnumerateSortedFiles(folderPath, searchPattern);
+            if (files.Count == 0)
+            {
+                sb.Append(label).Append("=<none>").Append('\n');
+                return;
+            }
+
+            foreach (var fi in files)
+            {
+                AppendFileMetadata(sb, label, folderPath, fi);
+            }
+        }
+
+        private static void AppendFileMetadata(StringBuilder sb, string label, string folderPath, FileInfo fi)
+        {
+            string relativePath = RelativeLabel(folderPath, fi.FullName);
+            try
+            {
+                sb.Append(label).Append(":").Append(relativePath)
+                  .Append(",bytes:").Append(fi.Length)
+                  .Append(",mtime:").Append(fi.LastWriteTimeUtc.Ticks)
+                  .Append('\n');
+            }
+            catch
+            {
+                sb.Append(label).Append(":").Append(relativePath).Append("=<error>").Append('\n');
+            }
+        }
+
+        private static List<FileInfo> EnumerateSortedFiles(string folderPath, string searchPattern)
+        {
+            try
+            {
+                var files = new List<FileInfo>();
+                foreach (var fi in new DirectoryInfo(folderPath).EnumerateFiles(searchPattern, SearchOption.AllDirectories))
+                {
+                    files.Add(fi);
+                }
+
+                files.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.FullName, b.FullName));
+                return files;
+            }
+            catch
+            {
+                return new List<FileInfo>();
+            }
+        }
+
+        private static void AppendHashText(HashAlgorithm hash, string text)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            if (bytes.Length == 0) return;
+            hash.TransformBlock(bytes, 0, bytes.Length, bytes, 0);
+        }
+
+        private static string FinalizeHashToHex(HashAlgorithm hash)
+        {
+            hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            return BytesToHex(hash.Hash);
+        }
+
+        private static string BytesToHex(byte[] bytes)
+        {
+            var hex = new StringBuilder(bytes.Length * 2);
+            foreach (byte b in bytes) hex.Append(b.ToString("x2"));
+            return hex.ToString();
+        }
+    }
+}

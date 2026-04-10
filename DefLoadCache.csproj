@@ -1,11 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- Optional machine-local path overrides; kept out of git. -->
+  <Import Project="DefLoadCache.local.props" Condition="Exists('DefLoadCache.local.props')" />
 
   <PropertyGroup>
+    <ArtifactsRoot>$(MSBuildProjectDirectory)\artifacts\</ArtifactsRoot>
+    <BaseIntermediateOutputPath>$(ArtifactsRoot)obj\</BaseIntermediateOutputPath>
     <TargetFramework>net48</TargetFramework>
     <LangVersion>latest</LangVersion>
     <RootNamespace>FluxxField.DefLoadCache</RootNamespace>
     <AssemblyName>DefLoadCache</AssemblyName>
-    <OutputPath>Assemblies\</OutputPath>
+
+    <!-- Build directly into a ready-to-copy RimWorld mod layout. -->
+    <BuildRoot>$(ArtifactsRoot)DefLoadCache\</BuildRoot>
+    <OutputPath>$(BuildRoot)Assemblies\</OutputPath>
+
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <DebugType>none</DebugType>
@@ -13,50 +22,35 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <!-- Resolve game/mod references from local props first, then env vars. -->
+    <RimWorldDir Condition="'$(RimWorldDir)' == ''">$([System.Environment]::GetEnvironmentVariable('RIMWORLD_DIR'))</RimWorldDir>
+    <PrepatcherAssembliesDir Condition="'$(PrepatcherAssembliesDir)' == ''">$([System.Environment]::GetEnvironmentVariable('PREPATCHER_ASSEMBLIES_DIR'))</PrepatcherAssembliesDir>
+    <RimWorldManagedDir Condition="'$(RimWorldManagedDir)' == '' and '$(RimWorldDir)' != ''">$(RimWorldDir)\RimWorldWin64_Data\Managed</RimWorldManagedDir>
+  </PropertyGroup>
+
   <ItemGroup>
-    <!-- RimWorld game assemblies -->
     <Reference Include="Assembly-CSharp">
-      <HintPath>/mnt/c/Program Files (x86)/Steam/steamapps/common/RimWorld/RimWorldWin64_Data/Managed/Assembly-CSharp.dll</HintPath>
+      <HintPath>$(RimWorldManagedDir)\Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.CoreModule">
-      <HintPath>/mnt/c/Program Files (x86)/Steam/steamapps/common/RimWorld/RimWorldWin64_Data/Managed/UnityEngine.CoreModule.dll</HintPath>
+      <HintPath>$(RimWorldManagedDir)\UnityEngine.CoreModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
-
-    <!-- 0Harmony.dll from Prepatcher's workshop folder. This is the EXACT DLL
-         Prepatcher loads at runtime, so compile-time type identity matches
-         runtime. Bundled Mono.Cecil and MonoMod.Utils types live inside this
-         DLL as internal types; Krafs.Publicizer (below) publicizes them. -->
     <Reference Include="0Harmony">
-      <HintPath>/mnt/c/Program Files (x86)/Steam/steamapps/workshop/content/294100/3563469557/Assemblies/0Harmony.dll</HintPath>
+      <HintPath>$(PrepatcherAssembliesDir)\0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
-
-    <!-- Prepatcher's [FreePatch] attribute API -->
     <Reference Include="0PrepatcherAPI">
-      <HintPath>/mnt/c/Program Files (x86)/Steam/steamapps/workshop/content/294100/3563469557/Assemblies/0PrepatcherAPI.dll</HintPath>
+      <HintPath>$(PrepatcherAssembliesDir)\0PrepatcherAPI.dll</HintPath>
       <Private>false</Private>
     </Reference>
-
-    <!-- Publicizer: rewrites 0Harmony.dll at compile time to make its internal
-         Mono.Cecil and MonoMod.Utils types publicly accessible. This is how
-         Performance Fish solves the same CS0122 problem. -->
     <PackageReference Include="Krafs.Publicizer" Version="2.*" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Publicize 0Harmony's internal types so we can use Mono.Cecil.ModuleDefinition
-         etc. directly from our FreePatch method. -->
     <Publicize Include="0Harmony" IncludeVirtualMembers="false" />
-
-    <!-- DoNotPublicize: .NET base types bundled inside 0Harmony via ILRepack that
-         would collide with mscorlib/System.* if made public. Mirrors the
-         exclusion list from bbradson/Performance-Fish.
-         NOTE: Mono.Collections.Generic.Collection`1 is intentionally NOT excluded —
-         IlInjector needs Count and the indexer on Cecil's InstructionCollection,
-         which inherits from this type. It lives in the Mono.* namespace (not
-         System.*), so it doesn't collide with mscorlib types. -->
     <DoNotPublicize Include="0Harmony:System.Memory`1" />
     <DoNotPublicize Include="0Harmony:System.ReadOnlyMemory`1" />
     <DoNotPublicize Include="0Harmony:System.Span`1" />
@@ -98,4 +92,43 @@
     <DoNotPublicize Include="0Harmony:System.Diagnostics.CodeAnalysis.UnscopedRefAttribute" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Copy mod metadata/assets into artifacts\DefLoadCache\About after compile. -->
+    <BuildContent Include="mod\About\**\*.*" />
+  </ItemGroup>
+
+  <Target Name="ValidateLocalReferences" BeforeTargets="ResolveReferences">
+    <!-- Fail early with clear messages if local game paths are not configured. -->
+    <Error Condition="'$(RimWorldManagedDir)' == ''"
+           Text="RimWorld managed directory is not configured. Set RimWorldDir/RimWorldManagedDir in DefLoadCache.local.props or set the RIMWORLD_DIR environment variable." />
+    <Error Condition="'$(PrepatcherAssembliesDir)' == ''"
+           Text="Prepatcher assemblies directory is not configured. Set PrepatcherAssembliesDir in DefLoadCache.local.props or set the PREPATCHER_ASSEMBLIES_DIR environment variable." />
+    <Error Condition="!Exists('$(RimWorldManagedDir)\Assembly-CSharp.dll')"
+           Text="Assembly-CSharp.dll not found at '$(RimWorldManagedDir)\Assembly-CSharp.dll'." />
+    <Error Condition="!Exists('$(RimWorldManagedDir)\UnityEngine.CoreModule.dll')"
+           Text="UnityEngine.CoreModule.dll not found at '$(RimWorldManagedDir)\UnityEngine.CoreModule.dll'." />
+    <Error Condition="!Exists('$(PrepatcherAssembliesDir)\0Harmony.dll')"
+           Text="0Harmony.dll not found at '$(PrepatcherAssembliesDir)\0Harmony.dll'." />
+    <Error Condition="!Exists('$(PrepatcherAssembliesDir)\0PrepatcherAPI.dll')"
+           Text="0PrepatcherAPI.dll not found at '$(PrepatcherAssembliesDir)\0PrepatcherAPI.dll'." />
+  </Target>
+
+  <Target Name="PrepareBuildLayout" BeforeTargets="Build">
+    <!-- Ensure the final mod folder structure exists before compilation. -->
+    <MakeDir Directories="$(BuildRoot)" />
+    <MakeDir Directories="$(BuildRoot)About" />
+    <MakeDir Directories="$(BuildRoot)Assemblies" />
+  </Target>
+
+  <Target Name="CopyBuildContent" AfterTargets="Build">
+    <!-- Mirror mod\About\** into artifacts\DefLoadCache\About\**. -->
+    <Copy SourceFiles="@(BuildContent)"
+          DestinationFolder="$(BuildRoot)About\%(BuildContent.RecursiveDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CleanArtifacts" AfterTargets="Clean">
+    <!-- Keep artifacts ephemeral so clean returns the repo to source-only state. -->
+    <RemoveDir Directories="$(ArtifactsRoot)" Condition="Exists('$(ArtifactsRoot)')" />
+  </Target>
 </Project>

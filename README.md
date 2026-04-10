@@ -2,6 +2,8 @@
 
 A RimWorld performance mod that caches the results of mod XML loading and patch application, dramatically reducing launch time on repeat loads.
 
+This repository is a fork of the original `FluxxField/rimworld-defload-cache` with local build workflow and fingerprinting changes.
+
 ## The Problem
 
 Every time RimWorld launches with mods, it:
@@ -71,7 +73,7 @@ DefLoadCache uses [Prepatcher](https://steamcommunity.com/sharedfiles/filedetail
 ### Cache Pipeline
 
 **First launch (cache miss):**
-1. Compute a SHA256 fingerprint of the active mod list (packageIds, versions, file counts, DLL sizes)
+1. Compute a SHA256 fingerprint of the active mod list
 2. No cache file matches → let RimWorld load normally
 3. After patches are applied, stamp mod attribution on each def node, serialize the merged XML document to a gzipped file, then strip the attribution from the live document
 
@@ -87,11 +89,13 @@ DefLoadCache uses [Prepatcher](https://steamcommunity.com/sharedfiles/filedetail
 The fingerprint includes:
 - RimWorld version
 - Per-mod: packageId, version from `About.xml`
-- Per-mod: `Defs/`, `Patches/` file counts, total byte sizes, and **latest modification timestamps** (respecting `LoadFolders.xml` version-specific paths)
-- Per-mod: `Assemblies/*.dll` file counts, sizes, and modification timestamps
+- Per-mod: per-file metadata for every loaded `Defs/*.xml` and `Patches/*.xml` file
+- Per-mod: per-file metadata for `Assemblies/*.dll`
 - Cache format version
 
-Any change to any file — including same-size content edits (e.g., changing `cost=1000` to `cost=9000`) — updates the file's modification timestamp, which changes the fingerprint and triggers a full cache rebuild.
+Each tracked file contributes its relative path, byte length, and last write timestamp. This avoids the old coarse folder-summary approach where one file change could be hidden by another file's newer timestamp.
+
+Normal same-size edits are detected because the edited file's own metadata changes. This is still a metadata-based fingerprint, not full content hashing: if a tool preserves the same path, size, and mtime, the change can still be missed.
 
 Any change to any of these causes a cache miss and full rebuild.
 
@@ -113,13 +117,21 @@ DefLoadCache includes a built-in diagnostic dump tool (Stage E). When enabled in
 git clone https://github.com/FluxxField/rimworld-defload-cache.git
 cd rimworld-defload-cache
 
-# Build (requires .NET SDK, references RimWorld assemblies via HintPath)
-dotnet build -c Release
+# Create a local path override file from the example and adjust the paths
+copy DefLoadCache.local.props.example DefLoadCache.local.props
 
-# Output: Assemblies/DefLoadCache.dll
+# Build
+dotnet build DefLoadCache.csproj -c Release
+
+# Or use the helper script on Windows
+scripts\\_build_release.bat
+
+# Output: artifacts/DefLoadCache/
+#   About/
+#   Assemblies/DefLoadCache.dll
 ```
 
-The `.csproj` references RimWorld's `Assembly-CSharp.dll`, `UnityEngine.CoreModule.dll`, and Prepatcher's `0Harmony.dll` + `0PrepatcherAPI.dll` via `HintPath`. You may need to adjust these paths for your installation.
+The project reads local paths from `DefLoadCache.local.props`, MSBuild properties, or the `RIMWORLD_DIR` / `PREPATCHER_ASSEMBLIES_DIR` environment variables. `DefLoadCache.local.props.example` contains Steam install examples.
 
 Uses [Krafs.Publicizer](https://github.com/krafs/Publicizer) to access Mono.Cecil types bundled inside `0Harmony.dll` (the same approach used by [Performance Fish](https://github.com/bbradson/Performance-Fish)).
 
@@ -128,7 +140,7 @@ Uses [Krafs.Publicizer](https://github.com/krafs/Publicizer) to access Mono.Ceci
 DefLoadCache currently saves ~6 minutes on a 576-mod list by caching mod XML loading and patch application. There's more on the table.
 
 ### Near-term improvements
-- ~~**Content-aware fingerprinting**~~ — **Done!** The fingerprint now includes file modification timestamps. Same-size content changes invalidate the cache automatically.
+- ~~**Per-file metadata fingerprinting**~~ — **Done!** The fingerprint now tracks each relevant XML/DLL file individually instead of using coarse per-folder summaries.
 - **Binary cache format** — replace gzipped XML with a compact binary format (MessagePack or similar) for faster deserialization. Current cache-hit deserialization is ~2.3 seconds; a binary format could cut this significantly.
 - **Parallel fingerprint hashing** — fingerprint computation is already parallelized across mods, but individual About.xml reads could be further optimized or eliminated.
 - **`ErrorCheckPatches` skip on cache hit** — the 7.6 second gap between LoadModXML skip and ApplyPatches entry includes patch config validation that's unnecessary on cached launches.
