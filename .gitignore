@@ -1,4 +1,5 @@
 # Build output
+Build/
 bin/
 obj/
 Assemblies/*.dll
@@ -17,3 +18,6 @@ Thumbs.db
 
 # Internal planning docs
 docs/superpowers/
+
+# Local build path overrides
+DefLoadCache.local.props
